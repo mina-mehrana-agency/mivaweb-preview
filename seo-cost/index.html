@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="fa-IR" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex, nofollow, noarchive" />
+    <meta name="theme-color" content="#060418" />
+    <title>پیش‌نمایش</title>
+    <link rel="icon" href="data:," />
+    <style>
+      * {
+        box-sizing: border-box;
+        margin: 0;
+      }
+      body {
+        display: grid;
+        place-items: center;
+        min-height: 100svh;
+        padding: 1.5rem;
+        background: radial-gradient(60rem 40rem at 80% 110%, #5b2be0aa, transparent 70%), radial-gradient(40rem 30rem at 10% -10%, #a23bff55, transparent 70%), #060418;
+        color: #fff;
+        font: 1rem/1.9 Vazirmatn, 'Segoe UI', Tahoma, sans-serif;
+      }
+      body.wait form {
+        visibility: hidden;
+      }
+      form {
+        display: grid;
+        gap: 1rem;
+        width: min(100%, 23rem);
+        padding: 2rem 1.8rem;
+        border: 1px solid #ffffff2e;
+        border-radius: 24px;
+        background: #0c0630c7;
+      }
+      h1 {
+        font-size: 1.35rem;
+      }
+      input,
+      button {
+        width: 100%;
+        min-height: 52px;
+        border-radius: 999px;
+        font: inherit;
+      }
+      input {
+        border: 1px solid #ffffff59;
+        background: none;
+        color: inherit;
+        text-align: center;
+        font-size: 1.1rem;
+      }
+      input:focus-visible,
+      button:focus-visible {
+        outline: 2px solid #3ceeff;
+        outline-offset: 3px;
+      }
+      button {
+        border: 0;
+        background: #fff;
+        color: #07041c;
+        font-weight: 700;
+        cursor: pointer;
+      }
+      button:disabled {
+        opacity: 0.6;
+      }
+      p {
+        min-height: 1.9em;
+        color: #8cf2ff;
+      }
+    </style>
+  </head>
+  <body class="wait">
+    <form>
+      <h1><label for="word">رمز پیش‌نمایش</label></h1>
+      <input id="word" name="word" dir="ltr" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" required />
+      <button>باز کردن</button>
+      <p role="alert"></p>
+    </form>
+    <noscript>برای دیدن پیش‌نمایش، جاوااسکریپت مرورگر را روشن کنید.</noscript>
+    <script type="module">
+      const BASE = '/mivaweb-preview/';
+      const STORE = 'mivaweb-preview';
+      const form = document.forms[0];
+      const note = form.querySelector('p');
+      const button = form.querySelector('button');
+      const bytes = (s) => new TextEncoder().encode(s);
+
+      const db = (mode, act) =>
+        new Promise((done, fail) => {
+          const open = indexedDB.open(STORE, 1);
+          open.onupgradeneeded = () => open.result.createObjectStore('keys');
+          open.onerror = () => fail(open.error);
+          open.onsuccess = () => {
+            const ask = act(open.result.transaction('keys', mode).objectStore('keys'));
+            ask.onsuccess = () => (open.result.close(), done(ask.result));
+            ask.onerror = () => (open.result.close(), fail(ask.error));
+          };
+        });
+
+      /** Persian digits, capitals, spaces and dashes make no difference. */
+      const tidy = (s) =>
+        s
+          .replace(/[۰-۹]/g, (c) => c.charCodeAt(0) - 0x06f0)
+          .replace(/[٠-٩]/g, (c) => c.charCodeAt(0) - 0x0660)
+          .replace(/[\s\u200c\u200e\u200f-]/g, '')
+          .toLowerCase();
+
+      async function toKey(word) {
+        const raw = await crypto.subtle.importKey('raw', bytes(tidy(word)), 'PBKDF2', false, ['deriveKey']);
+        return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: bytes('mivaweb-preview:7d1c0b6f52e94a38'), iterations: 600000 }, raw, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+      }
+      async function fits(key) {
+        const res = await fetch(`${BASE}v/map`, { cache: 'no-cache' });
+        if (!res.ok) throw new Error('map');
+        const data = await res.arrayBuffer();
+        return crypto.subtle.decrypt({ name: 'AES-GCM', iv: data.slice(0, 12), additionalData: bytes('map') }, key, data.slice(12)).then(
+          () => true,
+          () => false,
+        );
+      }
+      async function enter() {
+        await navigator.serviceWorker.register(`${BASE}sw.js`, { scope: BASE, updateViaCache: 'none' });
+        await navigator.serviceWorker.ready;
+        location.reload();
+      }
+
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        button.disabled = true;
+        note.textContent = 'کمی صبر کنید…';
+        try {
+          const key = await toKey(form.word.value);
+          if (await fits(key)) {
+            await db('readwrite', (s) => s.put(key, 'key'));
+            sessionStorage.removeItem('tries');
+            return await enter();
+          }
+          note.textContent = 'رمز درست نیست.';
+          form.word.select();
+        } catch {
+          note.textContent = 'باز نشد. اینترنت را بررسی کنید و دوباره بزنید.';
+        }
+        button.disabled = false;
+      });
+
+      // Someone who has the key already goes straight in, for example after a forced reload.
+      const start = async () => {
+        if (!('serviceWorker' in navigator) || !window.crypto?.subtle) {
+          note.textContent = 'این مرورگر پشتیبانی نمی‌شود. لینک را در کروم یا سافاری باز کنید.';
+          button.disabled = true;
+          return;
+        }
+        const tries = +(sessionStorage.getItem('tries') || 0);
+        const key = tries < 2 && (await db('readonly', (s) => s.get('key')));
+        if (!key || !(await fits(key))) return;
+        sessionStorage.setItem('tries', tries + 1);
+        await enter();
+        return true;
+      };
+      start()
+        .catch(() => false)
+        .then((going) => {
+          if (going) return;
+          document.body.classList.remove('wait');
+          if (!button.disabled) form.word.focus();
+        });
+    </script>
+  </body>
+</html>
